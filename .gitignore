@@ -28,3 +28,6 @@ playground.xcworkspace
 *.swp
 *.tmp
 *~
+
+# Local App Store artwork drafts and upload proofs
+/output/app-store/local-drafts/

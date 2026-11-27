@@ -240,6 +240,7 @@
       }
     },
     "widget.total.compact-format" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
