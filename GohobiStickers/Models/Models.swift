@@ -54,6 +54,7 @@ struct RewardRoad: Identifiable, Codable, Equatable, Sendable {
     var name: String
     var entries: [StampEntry]
     var goals: [Goal]
+    var sharing: RoadSharingState?
 
     init(
         id: UUID = UUID(),

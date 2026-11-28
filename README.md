@@ -76,9 +76,11 @@ User-entered comments and reward names are stored and displayed exactly as enter
 
 Stamps, comments, goals, and appearance settings are stored in `GohobiStickers/stamp-book.json` under the app's Application Support directory. Attached photos are normalized to JPEG (maximum 1,600 pixels on the longest edge) and stored separately in `GohobiStickers/StampImages`, so they remain available offline. The book JSON and photos are synchronized through the user's private CloudKit database. Cloud sync uses the iCloud account configured on the device, so the app does not require a separate sign-in flow or backend server.
 
-Photo selection uses the system Photos picker and does not request broad photo-library access. Attached photos remain private to the user's iCloud account and are intentionally excluded from widgets and generated goal-sharing images.
+Photo selection uses the system Photos picker and does not request broad photo-library access. Camera captures are attached to the stamp. The full-screen viewer saves a copy to Photos only when the user taps Save to Photos and allows add-only access. Widgets and generated goal-sharing images exclude attached photos.
 
 CloudKit requires an Apple Developer Program team, an iCloud-enabled provisioning profile, and a device signed in to iCloud. Before releasing the app, deploy the CloudKit development schema to production in CloudKit Console.
+
+Road sharing uses a dedicated CloudKit zone for each shared road. The owner sets the zone-wide share to view-only or editable. This permission applies to anyone who opens its link and accepts in iCloud. Deploy the `SharedRoad` (name, goals) and `SharedStamp` (preset, stampDate, comment, imageRevision, and photo of type Asset) record types to production before release. Verify both a camera-scanned QR and a message link with two different iCloud accounts, including a cold launch, then add a stamp on each device and check that both appear on both devices. Check that existing and newly added comments and photos appear for participants, including after replacing or removing an attachment.
 
 To inspect `StampBook` records in CloudKit Console, add a `QUERYABLE` index for the `recordName` system field under Schema > Indexes.
 

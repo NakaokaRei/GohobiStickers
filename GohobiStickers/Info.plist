@@ -2,6 +2,17 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSCameraUsageDescription</key>
+    <string>スタンプに添付する写真を撮影します。</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>「写真に保存」を選んだ画像を写真ライブラリに追加します。</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+		<string>remote-notification</string>
+	</array>
+	<key>CKSharingSupported</key>
+	<true/>
 	<key>CFBundleDisplayName</key>
 	<string>ごほうびロード</string>
 	<key>ITSAppUsesNonExemptEncryption</key>

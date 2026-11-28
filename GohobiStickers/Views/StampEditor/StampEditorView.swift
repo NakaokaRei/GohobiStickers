@@ -1,3 +1,4 @@
+import AVFoundation
 import PhotosUI
 import SwiftUI
 
@@ -16,6 +17,7 @@ struct StampEditorView: View {
     @State private var isLoadingImage = false
     @State private var imageErrorMessage: String?
     @State private var isConfirmingDeletion = false
+    @State private var isShowingCamera = false
     @State private var isPresentingImageViewer = false
 
     init(
@@ -34,29 +36,39 @@ struct StampEditorView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    presetPicker
-                    commentEditor
-
-                    if let entry {
-                        existingEntryActions(entry)
+                    if store.canEditSelectedRoad {
+                        presetPicker
+                        commentEditor
+                        if let entry { existingEntryActions(entry) }
+                    } else if let current = store.entries.first(where: { $0.id == entry?.id }) {
+                        StampArtwork(preset: .preset(for: current.presetID), size: StampMetrics.quickLookArtworkSize)
+                        Text(current.comment)
+                        if let image = store.image(for: current) {
+                            Button { isPresentingImageViewer = true } label: {
+                                AttachedPhotoPreview(image: image).frame(height: 240)
+                            }
+                            .accessibilityLabel(L10n.string("stamp.image.view"))
+                        }
                     }
                 }
                 .padding(20)
             }
             .accessibilityIdentifier("stamp-editor-screen")
             .background(AppColors.background.ignoresSafeArea())
-            .navigationTitle(L10n.string(entry == nil ? "stamp.editor.add.title" : "stamp.editor.edit.title"))
+            .navigationTitle(L10n.string(store.canEditSelectedRoad ? (entry == nil ? "stamp.editor.add.title" : "stamp.editor.edit.title") : "road.access.viewStamp"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.string("common.cancel")) { dismiss() }
+                    Button(L10n.string(store.canEditSelectedRoad ? "common.cancel" : "common.close")) { dismiss() }
                         .accessibilityIdentifier("stamp-editor-cancel-button")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L10n.string("common.save")) { save() }
-                        .fontWeight(.bold)
-                        .disabled(isLoadingImage)
-                        .accessibilityIdentifier("stamp-editor-save-button")
+                    if store.canEditSelectedRoad {
+                        Button(L10n.string("common.save")) { save() }
+                            .fontWeight(.bold)
+                            .disabled(isLoadingImage)
+                            .accessibilityIdentifier("stamp-editor-save-button")
+                    }
                 }
             }
             .alert(
@@ -81,6 +93,28 @@ struct StampEditorView: View {
                 Button(L10n.string("common.close"), role: .cancel) {}
             } message: {
                 Text(imageErrorMessage ?? "")
+            }
+            .fullScreenCover(isPresented: $isShowingCamera) {
+                StampCamera { image in
+                    isShowingCamera = false
+                    guard let image else { return }
+                    isLoadingImage = true
+                    Task {
+                        defer { isLoadingImage = false }
+                        do {
+                            guard let original = image.jpegData(compressionQuality: 1) else {
+                                throw StampImageStoreError.invalidImage
+                            }
+                            let data = try await store.prepareImageDataInBackground(original)
+                            guard let preview = UIImage(data: data) else { throw StampImageStoreError.invalidImage }
+                            selectedPhotoItem = nil
+                            pendingImageData = data
+                            pendingImage = preview
+                            isRemovingImage = false
+                        } catch { imageErrorMessage = error.localizedDescription }
+                    }
+                }
+                .ignoresSafeArea()
             }
             .fullScreenCover(isPresented: $isPresentingImageViewer) {
                 if let image = displayedImage {
@@ -131,6 +165,9 @@ struct StampEditorView: View {
     }
 
     private var displayedImage: UIImage? {
+        if !store.canEditSelectedRoad {
+            return store.entries.first(where: { $0.id == entry?.id }).flatMap { store.image(for: $0) }
+        }
         if let pendingImage { return pendingImage }
         guard !isRemovingImage, let entry else { return nil }
         return store.image(for: entry)
@@ -165,12 +202,32 @@ struct StampEditorView: View {
                 Divider()
                     .padding(.horizontal, 12)
 
-                imageAttachmentEditor
-                    .padding(12)
-                    .onChange(of: selectedPhotoItem) { _, item in
-                        guard let item else { return }
-                        Task { await loadPhoto(from: item) }
+                VStack(alignment: .leading, spacing: 8) {
+                    imageAttachmentEditor
+                    PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+                        attachmentActionLabel(displayedImage == nil ? "stamp.image.add" : "stamp.image.change",
+                                              systemImage: "photo.badge.plus")
                     }
+                    .accessibilityIdentifier("stamp-image-picker-button")
+
+                    Button(action: openCamera) {
+                        attachmentActionLabel("stamp.camera.take", systemImage: "camera")
+                    }
+                    .accessibilityIdentifier("stamp-camera-button")
+
+                    if displayedImage == nil && !isLoadingImage {
+                        Text(L10n.string("stamp.image.attachment.hint"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(isLoadingImage)
+                .padding(12)
+                .onChange(of: selectedPhotoItem) { _, item in
+                    guard let item else { return }
+                    Task { await loadPhoto(from: item) }
+                }
             }
             .background(AppColors.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
@@ -225,30 +282,19 @@ struct StampEditorView: View {
 
                     Spacer(minLength: 8)
 
-                    HStack(spacing: 8) {
-                        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                            Text(L10n.string("stamp.image.change"))
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .tint(AppColors.coral)
-                        .disabled(isLoadingImage)
-                        .accessibilityIdentifier("stamp-image-picker-button")
-
-                        Button(role: .destructive) {
-                            pendingImageData = nil
-                            pendingImage = nil
-                            isRemovingImage = true
-                            selectedPhotoItem = nil
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(isLoadingImage)
-                        .accessibilityLabel(L10n.string("stamp.image.remove"))
-                        .accessibilityIdentifier("stamp-image-remove-button")
+                    Button(role: .destructive) {
+                        pendingImageData = nil
+                        pendingImage = nil
+                        isRemovingImage = true
+                        selectedPhotoItem = nil
+                    } label: {
+                        Image(systemName: "trash")
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isLoadingImage)
+                    .accessibilityLabel(L10n.string("stamp.image.remove"))
+                    .accessibilityIdentifier("stamp-image-remove-button")
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -272,47 +318,45 @@ struct StampEditorView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
             .accessibilityIdentifier("stamp-image-loading")
-        } else {
-            PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                HStack(spacing: 12) {
-                    Image(systemName: "photo.badge.plus")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(AppColors.coral)
-                        .frame(width: 42, height: 42)
-                        .background(AppColors.coral.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.string("stamp.image.add"))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(AppColors.ink)
-                        Text(L10n.string("stamp.image.attachment.hint"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.leading)
-                    }
+    private func attachmentActionLabel(_ key: String, systemImage: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(AppColors.coral)
+                .frame(width: 42, height: 42)
+                .background(AppColors.coral.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+            Text(L10n.string(key))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(AppColors.ink)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.right")
+                .font(.caption.bold())
+                .foregroundStyle(.tertiary)
+        }
+        .padding(12)
+        .background(AppColors.coral.opacity(0.055), in: RoundedRectangle(cornerRadius: 14))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(AppColors.coral.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+        }
+        .contentShape(Rectangle())
+    }
 
-                    Spacer(minLength: 4)
-
-                    Image(systemName: "chevron.right")
-                        .font(.caption.bold())
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(12)
-                .contentShape(Rectangle())
-                .background(
-                    AppColors.coral.opacity(0.055),
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                )
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .stroke(
-                            AppColors.coral.opacity(0.35),
-                            style: StrokeStyle(lineWidth: 1, dash: [5, 4])
-                        )
-                }
+    private func openCamera() {
+        Task {
+            guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+                imageErrorMessage = L10n.string("stamp.camera.unavailable")
+                return
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("stamp-image-picker-button")
+            guard await AVCaptureDevice.requestAccess(for: .video) else {
+                imageErrorMessage = L10n.string("stamp.camera.denied")
+                return
+            }
+            if store.canEditSelectedRoad { isShowingCamera = true }
         }
     }
 

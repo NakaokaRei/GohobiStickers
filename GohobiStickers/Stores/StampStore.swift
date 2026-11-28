@@ -1,4 +1,5 @@
 import Foundation
+import CloudKit
 import Observation
 import SwiftUI
 
@@ -19,12 +20,19 @@ final class StampStore {
     private let widgetSnapshotStore: WidgetSnapshotStore?
     private let imageStore: StampImageStore
     private var syncTask: Task<Void, Never>?
+    var invitationError: String?
+    private(set) var isJoiningRoad = false
+    @ObservationIgnored private var joinTask: Task<Void, Never>?
+    var hasSharedRoadsToSync: Bool { cloudSyncService != nil && roads.contains { $0.sharing != nil } }
+    @ObservationIgnored private lazy var roadSharing = RoadSharingService(imageStore: imageStore)
     private var isSynchronizing = false
     private var needsAnotherSync = false
 
     var roads: [RewardRoad] { data.roads }
     var selectedRoadID: UUID { data.selectedRoadID }
     var selectedRoad: RewardRoad { data.selectedRoad }
+
+    var canEditSelectedRoad: Bool { selectedRoad.sharing?.canEdit ?? true }
 
     var entries: [StampEntry] {
         selectedRoad.entries.sorted { $0.createdAt < $1.createdAt }
@@ -61,12 +69,13 @@ final class StampStore {
     }
 
     @discardableResult
-    func addEntry(presetID: String, comment: String) -> UUID {
-        addEntry(presetID: presetID, comment: comment, imageRevision: nil)
+    func addEntry(presetID: String, comment: String) -> UUID? {
+        try? addEntry(presetID: presetID, comment: comment, imageData: nil)
     }
 
     @discardableResult
     func addEntry(presetID: String, comment: String, imageData: Data?) throws -> UUID {
+        guard canEditSelectedRoad else { throw CKError(.permissionFailure) }
         let entryID = UUID()
         let revision = imageData.map { _ in UUID() }
         if let imageData, let revision {
@@ -86,7 +95,7 @@ final class StampStore {
         comment: String,
         imageRevision: UUID?
     ) -> UUID {
-        guard let roadIndex = selectedRoadIndex else {
+        guard let roadIndex = editableRoadIndex else {
             preconditionFailure("A selected reward road must always exist.")
         }
         let completedGoal = goalPlacements.first { $0.targetCount == totalStampCount + 1 }
@@ -118,7 +127,7 @@ final class StampStore {
         imageChange: StampImageChange
     ) throws {
         guard
-            let roadIndex = selectedRoadIndex,
+            let roadIndex = editableRoadIndex,
             let entryIndex = data.roads[roadIndex].entries.firstIndex(where: { $0.id == id })
         else { return }
 
@@ -142,14 +151,14 @@ final class StampStore {
     }
 
     func deleteEntry(id: UUID) {
-        guard let roadIndex = selectedRoadIndex else { return }
+        guard let roadIndex = editableRoadIndex else { return }
         data.roads[roadIndex].entries.removeAll { $0.id == id }
         persistLocalChange()
-        imageStore.removeImages(for: id)
+        imageStore.removeUnreferencedImages(in: data)
     }
 
     func addGoal(interval: Int, rewardName: String) {
-        guard let roadIndex = selectedRoadIndex else { return }
+        guard let roadIndex = editableRoadIndex else { return }
         data.roads[roadIndex].goals.append(
             Goal(interval: max(1, interval), rewardName: normalizedRewardName(rewardName))
         )
@@ -158,7 +167,7 @@ final class StampStore {
 
     func updateGoal(id: UUID, interval: Int, rewardName: String) {
         guard
-            let roadIndex = selectedRoadIndex,
+            let roadIndex = editableRoadIndex,
             let goalIndex = data.roads[roadIndex].goals.firstIndex(where: { $0.id == id })
         else { return }
         data.roads[roadIndex].goals[goalIndex].interval = max(1, interval)
@@ -167,13 +176,13 @@ final class StampStore {
     }
 
     func deleteGoals(at offsets: IndexSet) {
-        guard let roadIndex = selectedRoadIndex else { return }
+        guard let roadIndex = editableRoadIndex else { return }
         data.roads[roadIndex].goals.remove(atOffsets: offsets)
         persistLocalChange()
     }
 
     func restoreGoals(_ indexedGoals: [(offset: Int, goal: Goal)]) {
-        guard let roadIndex = selectedRoadIndex else { return }
+        guard let roadIndex = editableRoadIndex else { return }
         for item in indexedGoals.sorted(by: { $0.offset < $1.offset }) {
             data.roads[roadIndex].goals.insert(
                 item.goal,
@@ -184,7 +193,7 @@ final class StampStore {
     }
 
     func moveGoals(from source: IndexSet, to destination: Int) {
-        guard let roadIndex = selectedRoadIndex else { return }
+        guard let roadIndex = editableRoadIndex else { return }
         data.roads[roadIndex].goals.move(fromOffsets: source, toOffset: destination)
         persistLocalChange()
     }
@@ -210,6 +219,7 @@ final class StampStore {
 
     func updateRoad(id: UUID, name: String) {
         guard let index = data.roads.firstIndex(where: { $0.id == id }) else { return }
+        guard data.roads[index].sharing?.canEdit != false else { return }
         data.roads[index].name = normalizedRoadName(name)
         persistLocalChange()
     }
@@ -219,16 +229,13 @@ final class StampStore {
             return
         }
         let wasSelected = data.selectedRoadID == id
-        let deletedEntryIDs = data.roads[index].entries.map(\.id)
         data.roads.remove(at: index)
         if wasSelected {
             data.selectedRoadID = data.roads[min(index, data.roads.count - 1)].id
         }
         celebration = nil
         persistLocalChange()
-        for entryID in deletedEntryIDs {
-            imageStore.removeImages(for: entryID)
-        }
+        imageStore.removeUnreferencedImages(in: data)
     }
 
     func setAppearance(_ appearance: AppAppearance) {
@@ -274,6 +281,123 @@ final class StampStore {
         )
     }
 
+    func shareRoad(id: UUID, access: RoadAccess) async throws -> URL {
+        guard let road = roads.first(where: { $0.id == id }) else { throw CloudSyncError.invalidRecord }
+        if let sharing = road.sharing { return sharing.url }
+        let state = try await roadSharing.create(for: road, access: access)
+        guard let index = roads.firstIndex(where: { $0.id == id }) else { throw CloudSyncError.invalidRecord }
+        data.roads[index].sharing = state
+        persistLocalChange()
+        return state.url
+    }
+
+    func setRoadAccess(_ access: RoadAccess, id: UUID) async throws {
+        guard let state = roads.first(where: { $0.id == id })?.sharing else { throw CloudSyncError.invalidRecord }
+        try await roadSharing.setAccess(access, for: state)
+        guard let index = roads.firstIndex(where: { $0.id == id }), data.roads[index].sharing?.url == state.url else { return }
+        data.roads[index].sharing?.access = access
+        persistLocalChange()
+    }
+
+    func disconnectRoad(id: UUID) async throws {
+        guard let state = roads.first(where: { $0.id == id })?.sharing else { return }
+        try await roadSharing.disconnect(state)
+        guard let index = roads.firstIndex(where: { $0.id == id }), data.roads[index].sharing?.url == state.url else { return }
+        data.roads[index].sharing = nil
+        persistLocalChange()
+    }
+
+    func acceptRoad(_ metadata: CKShare.Metadata) {
+        joinRoad { try await self.roadSharing.accept(metadata) }
+    }
+
+    func joinRoad(load: @escaping @MainActor () async throws -> RoadSharingState) {
+        joinTask?.cancel()
+        invitationError = nil
+        isJoiningRoad = true
+        joinTask = Task {
+            defer {
+                if !Task.isCancelled {
+                    isJoiningRoad = false
+                    joinTask = nil
+                }
+            }
+            do {
+                let state = try await load()
+                guard !Task.isCancelled else { return }
+                if let index = roads.firstIndex(where: { $0.sharing?.url == state.url }) {
+                    if data.roads[index].sharing?.linkAccess != state.linkAccess {
+                        data.roads[index].sharing?.access = state.linkAccess
+                        persistLocalChange()
+                    }
+                    selectRoad(id: data.roads[index].id)
+                    scheduleCloudSync()
+                    return
+                }
+                var road = RewardRoad(name: state.baseline.name)
+                state.baseline.apply(to: &road)
+                road.sharing = state
+                data.roads.append(road)
+                data.selectedRoadID = road.id
+                celebration = nil
+                persistLocalChange()
+            } catch {
+                if !Task.isCancelled { invitationError = error.localizedDescription }
+            }
+        }
+    }
+
+    private func synchronizeSharedRoads() async -> Error? {
+        var lastError: Error?
+        for road in roads {
+            guard let state = road.sharing else { continue }
+            let snapshot = SharedRoadContent(road)
+            do {
+                let (remote, access) = try await roadSharing.sync(snapshot, state: state)
+                guard let index = roads.firstIndex(where: { $0.id == road.id }),
+                      data.roads[index].sharing == state else { continue }
+                let current = SharedRoadContent(data.roads[index])
+                let merged = state.isOwner || access == .readWrite ? remote.applyingChanges(from: snapshot, to: current) : remote
+                if remote != state.baseline || merged != current || state.linkAccess != access {
+                    data.roads[index].sharing?.access = access
+                    merged.apply(to: &data.roads[index])
+                    data.roads[index].sharing?.baseline = remote
+                    data.modifiedAt = .now
+                    save()
+                }
+            } catch let error as CKError where [.zoneNotFound, .userDeletedZone].contains(error.code) {
+                if let index = roads.firstIndex(where: { $0.id == road.id }), data.roads[index].sharing?.url == state.url {
+                    data.roads[index].sharing = nil
+                    data.modifiedAt = .now
+                    save()
+                }
+            } catch {
+                lastError = error
+            }
+        }
+        return lastError
+    }
+
+    func participants(in state: RoadSharingState) async throws -> [RoadParticipant] {
+        try await roadSharing.participants(in: state)
+    }
+
+    func enableRoadNotifications(forOwner owner: Bool) async throws {
+        try await roadSharing.enableNotifications(forOwner: owner)
+    }
+
+    func refreshSharedRoads() async {
+        guard !isSynchronizing else {
+            needsAnotherSync = true
+            return
+        }
+        isSynchronizing = true
+        let previous = data.modifiedAt
+        if let error = await synchronizeSharedRoads() { cloudSyncStatus = .failed(error.localizedDescription) }
+        isSynchronizing = false
+        if previous != data.modifiedAt || needsAnotherSync { await synchronizeWithCloud() }
+    }
+
     func synchronizeWithCloud() async {
         guard let cloudSyncService else { return }
         guard !isSynchronizing else {
@@ -286,6 +410,7 @@ final class StampStore {
 
         repeat {
             needsAnotherSync = false
+            let sharingError = await synchronizeSharedRoads()
             let snapshot = data
 
             do {
@@ -312,6 +437,7 @@ final class StampStore {
                 )
             }
 
+            if let sharingError { cloudSyncStatus = .failed(sharingError.localizedDescription) }
             if data.modifiedAt > snapshot.modifiedAt {
                 needsAnotherSync = true
             }
@@ -379,8 +505,9 @@ final class StampStore {
         return trimmed.isEmpty ? L10n.string("road.untitled.name") : trimmed
     }
 
-    private var selectedRoadIndex: Int? {
-        data.roads.firstIndex(where: { $0.id == data.selectedRoadID })
+    private var editableRoadIndex: Int? {
+        guard canEditSelectedRoad else { return nil }
+        return data.roads.firstIndex(where: { $0.id == data.selectedRoadID })
     }
 
     private static func load(from url: URL) -> StampBookData? {

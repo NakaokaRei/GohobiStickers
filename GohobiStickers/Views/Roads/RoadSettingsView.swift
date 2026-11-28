@@ -3,8 +3,10 @@ import SwiftUI
 struct RoadSettingsView: View {
     @Environment(StampStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isAddingRoad = false
     @State private var editingRoad: RewardRoad?
+    @State private var deletionError: String?
     @State private var roadPendingDeletion: RewardRoad?
 
     var body: some View {
@@ -30,14 +32,17 @@ struct RoadSettingsView: View {
                                 Label(L10n.string("road.rename.button"), systemImage: "pencil")
                             }
                             .tint(AppColors.sky)
+                            .disabled(road.sharing?.canEdit == false)
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             if store.roads.count > 1 {
-                                Button(role: .destructive) {
+                                // This action opens a confirmation. Only the confirmed action removes the row.
+                                Button {
                                     roadPendingDeletion = road
                                 } label: {
                                     Label(L10n.string("common.delete"), systemImage: "trash")
                                 }
+                                .tint(.red)
                             }
                         }
                     }
@@ -68,6 +73,10 @@ struct RoadSettingsView: View {
             .sheet(item: $editingRoad) { road in
                 RoadEditorView(road: road)
             }
+            .alert(L10n.string("road.share.disconnect-error"), isPresented: Binding(
+                get: { deletionError != nil },
+                set: { if !$0 { deletionError = nil } }
+            )) {} message: { Text(deletionError ?? "") }
             .alert(
                 L10n.string("road.delete.confirm.title"),
                 isPresented: Binding(
@@ -77,7 +86,14 @@ struct RoadSettingsView: View {
                 presenting: roadPendingDeletion
             ) { road in
                 Button(L10n.string("common.delete"), role: .destructive) {
-                    store.deleteRoad(id: road.id)
+                    Task {
+                        do {
+                            try await store.disconnectRoad(id: road.id)
+                            withAnimation(reduceMotion ? nil : .default) {
+                                store.deleteRoad(id: road.id)
+                            }
+                        } catch { deletionError = error.localizedDescription }
+                    }
                     roadPendingDeletion = nil
                 }
                 Button(L10n.string("common.cancel"), role: .cancel) {
@@ -85,6 +101,7 @@ struct RoadSettingsView: View {
                 }
             } message: { road in
                 Text(L10n.format("road.delete.confirm.message", road.name))
+                if road.sharing?.isOwner == true { Text(L10n.string("road.share.stop-notice")) }
             }
         }
     }

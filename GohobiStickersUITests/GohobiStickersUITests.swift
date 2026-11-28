@@ -30,6 +30,82 @@ final class GohobiStickersUITests: XCTestCase {
     }
 
     @MainActor
+    func testCanOpenRoadSharingFromSelectedRoad() {
+        let app = makeApp()
+        app.launch()
+        app.buttons["road-share-button"].tap()
+        XCTAssertTrue(app.buttons["road-share-create"].waitForExistence(timeout: 5))
+        let readOnly = app.buttons["road-access-readOnly"]
+        let editable = app.buttons["road-access-readWrite"]
+        XCTAssertTrue(editable.isSelected)
+        let frame = readOnly.frame
+        readOnly.tap()
+        XCTAssertTrue(readOnly.isSelected)
+        XCTAssertEqual(readOnly.frame, frame)
+        editable.tap()
+        XCTAssertTrue(editable.isSelected)
+        XCTAssertEqual(readOnly.frame, frame)
+    }
+
+    @MainActor
+    func testJoiningRoadShowsLoadingThenOpensSharedRoad() {
+        let app = makeApp()
+        app.launchArguments += ["--ui-testing-join-road", "-AppleLanguages", "(ja)"]
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["joining-road-screen"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["road-picker-button"].exists)
+        saveScreenshot(named: "joining-road", in: app)
+
+        let picker = app.buttons["road-picker-button"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 12))
+        XCTAssertTrue(picker.label.contains("おさんぽロード"))
+        app.buttons["road-share-button"].tap()
+        XCTAssertTrue(app.images["ロードに参加するQRコード"].waitForExistence(timeout: 5))
+        saveScreenshot(named: "sharing-road-qr", in: app)
+    }
+
+    @MainActor
+    func testSwipeRoadDeletionCanBeCancelledThenConfirmed() {
+        let app = makeApp()
+        app.launchArguments += ["-AppleLanguages", "(en)"]
+        app.launch()
+        app.buttons["road-picker-button"].tap()
+        app.buttons["road-picker-settings-button"].tap()
+        app.buttons["road-settings-add-button"].tap()
+        let field = app.textFields["road-editor-name-field"]
+        field.tap()
+        field.typeText("Walk")
+        app.buttons["road-editor-save-button"].tap()
+
+        let row = app.cells.containing(.staticText, identifier: "Walk").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.swipeLeft()
+        app.buttons["Delete"].firstMatch.tap()
+        app.alerts.buttons["Cancel"].tap()
+        XCTAssertTrue(row.exists)
+        row.swipeLeft()
+        app.buttons["Delete"].firstMatch.tap()
+        app.alerts.buttons["Delete"].tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "road-row-")).count, 1)
+    }
+
+    @MainActor
+    func testSwipeGoalDeletionCanBeUndone() {
+        let app = makeApp()
+        app.launchArguments += ["-AppleLanguages", "(en)"]
+        app.launch()
+        app.buttons["goal-settings-button"].tap()
+        let goal = app.cells.containing(.staticText, identifier: "Cake").firstMatch
+        XCTAssertTrue(goal.waitForExistence(timeout: 5))
+        goal.swipeLeft()
+        app.buttons["Delete"].firstMatch.tap()
+        XCTAssertTrue(goal.waitForNonExistence(timeout: 5))
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(goal.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testCanAddAndSwitchRewardRoads() throws {
         let app = makeApp()
         app.launch()
@@ -95,6 +171,26 @@ final class GohobiStickersUITests: XCTestCase {
     }
 
     @MainActor
+    func testPhotoAndCameraActionsUseMatchingRows() {
+        let app = makeApp()
+        app.launchArguments += ["-AppleLanguages", "(ja)"]
+        app.launch()
+        app.buttons["next-stamp-node"].tap()
+        let photos = app.buttons["stamp-image-picker-button"]
+        let camera = app.buttons["stamp-camera-button"]
+        let editor = app.scrollViews["stamp-editor-screen"]
+        for _ in 0..<3 where !camera.isHittable {
+            editor.swipeUp()
+        }
+        XCTAssertTrue(photos.isHittable)
+        XCTAssertTrue(camera.isHittable)
+        XCTAssertEqual(photos.frame.minX, camera.frame.minX, accuracy: 1)
+        XCTAssertEqual(photos.frame.width, camera.frame.width, accuracy: 1)
+        XCTAssertEqual(photos.frame.height, camera.frame.height, accuracy: 1)
+        saveScreenshot(named: "stamp-attachment-actions", in: app)
+    }
+
+    @MainActor
     func testAttachedImageAppearsInBadgePreviewAndEditor() throws {
         let app = makeApp()
         app.launchArguments.append("--ui-testing-image-stamp")
@@ -114,10 +210,20 @@ final class GohobiStickersUITests: XCTestCase {
         XCTAssertTrue(imagePreview.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["stamp-image-picker-button"].exists)
         XCTAssertTrue(app.buttons["stamp-image-remove-button"].exists)
+        XCTAssertTrue(app.buttons["stamp-camera-button"].exists)
 
         imagePreview.tap()
         let viewerCloseButton = app.buttons["stamp-image-viewer-close-button"]
         XCTAssertTrue(viewerCloseButton.waitForExistence(timeout: 5))
+        app.buttons["stamp-image-save-to-photos"].tap()
+        let prompt = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+        if prompt.waitForExistence(timeout: 2) {
+            let allow = prompt.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@ OR label CONTAINS %@ AND NOT label CONTAINS %@",
+                                                            "Allow", "許可", "しない")).firstMatch
+            XCTAssertTrue(allow.exists)
+            allow.tap()
+        }
+        XCTAssertTrue(app.buttons["stamp-image-saved-to-photos"].waitForExistence(timeout: 8))
         viewerCloseButton.tap()
         XCTAssertTrue(imagePreview.waitForExistence(timeout: 5))
     }

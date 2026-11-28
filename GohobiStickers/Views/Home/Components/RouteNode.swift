@@ -157,7 +157,7 @@ struct RouteNode: View {
         .accessibilityIdentifier("stamp-node-\(position)")
         .contextMenu {
             Button(action: action) {
-                Label(L10n.string("node.quick-look.edit"), systemImage: "pencil")
+                Label(L10n.string(store.canEditSelectedRoad ? "node.quick-look.edit" : "road.access.viewStamp"), systemImage: store.canEditSelectedRoad ? "pencil" : "eye")
             }
             .accessibilityIdentifier("stamp-node-quick-look-edit-button")
         } preview: {

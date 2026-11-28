@@ -1,4 +1,6 @@
+import CloudKit
 import CoreGraphics
+import CoreImage
 import Foundation
 import Testing
 import UIKit
@@ -6,6 +8,87 @@ import UIKit
 
 @MainActor
 struct GohobiStickersTests {
+    @Test func roadQRDecodesToTheExactShareURL() throws {
+        let url = try #require(URL(string: "https://www.icloud.com/share/Abc123-Example_link"))
+        let qr = try #require(RoadShareSheet.qrImage(for: url)?.cgImage)
+        let image = CIImage(cgImage: qr).transformed(by: .init(scaleX: 8, y: 8))
+        let background = CIImage(color: .white).cropped(to: image.extent.insetBy(dx: -32, dy: -32))
+        let detector = try #require(CIDetector(ofType: CIDetectorTypeQRCode, context: nil))
+        let code = detector.features(in: image.composited(over: background)).first as? CIQRCodeFeature
+        #expect(code?.messageString == url.absoluteString)
+    }
+
+    @Test func sharedRoadMergesConcurrentStampsIncludingCommentsAndPhotos() throws {
+        let original = RewardRoad(name: "公園")
+        let baseline = SharedRoadContent(original)
+        var first = original
+        let personal = StampEntry(presetID: "frog_green", comment: "photo note", imageRevision: UUID())
+        first.entries.append(personal)
+        var second = original
+        second.entries.append(StampEntry(presetID: "pink_hero", comment: "another-note"))
+
+        let merged = SharedRoadContent(second).applyingChanges(from: baseline, to: SharedRoadContent(first))
+        merged.apply(to: &first)
+        #expect(first.entries.count == 2)
+        #expect(first.entries.first == personal)
+        #expect(first.entries.last?.comment == "another-note")
+        var joined = original
+        merged.apply(to: &joined)
+        #expect(joined.entries.first(where: { $0.id == personal.id })?.imageRevision == personal.imageRevision)
+        #expect(joined.entries.first(where: { $0.id == personal.id })?.comment == "photo note")
+
+        second.entries.removeAll()
+        let deleted = merged.applyingChanges(from: SharedRoadContent(RewardRoad(name: original.name, entries: [first.entries[1]])),
+                                             to: SharedRoadContent(second))
+        #expect(Set(deleted.stamps.keys) == [personal.id])
+    }
+
+    @Test func legacySharedStampPicksUpExistingPhotoAndConcurrentCommentEdit() throws {
+        let id = UUID()
+        let legacyJSON = """
+        {"id":"\(id.uuidString)","presetID":"frog_green","createdAt":0}
+        """
+        let legacy = try JSONDecoder().decode(SharedStamp.self, from: Data(legacyJSON.utf8))
+        var base = SharedRoadContent(RewardRoad(name: "公園"))
+        base.stamps[id] = legacy
+        var sender = base
+        sender.stamps[id]?.imageRevision = UUID()
+        var participant = base
+        participant.stamps[id]?.comment = "晴れ"
+        let merged = participant.applyingChanges(from: base, to: sender)
+        #expect(merged.stamps[id]?.comment == "晴れ")
+        #expect(merged.stamps[id]?.imageRevision == sender.stamps[id]?.imageRevision)
+    }
+
+    @Test func sharedPhotoRecordRoundTripsAndClearsAttachments() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sender = StampImageStore(directoryURL: root.appending(path: "sender"))
+        let receiver = StampImageStore(directoryURL: root.appending(path: "receiver"))
+        let writer = RoadSharingService(imageStore: sender)
+        let reader = RoadSharingService(imageStore: receiver)
+        let id = UUID()
+        let record = CKRecord(recordType: "SharedStamp", recordID: CKRecord.ID(recordName: id.uuidString))
+        var stamp = SharedStamp(id: id, presetID: "frog_green", createdAt: .now, comment: "公園")
+        var latest = record
+        for color in [UIColor.systemBlue, .systemGreen] {
+            let revision = UUID()
+            let jpeg = try sender.normalizedJPEG(from: makeTestImageData(color: color))
+            try sender.saveNormalizedData(jpeg, entryID: id, revision: revision)
+            stamp.imageRevision = revision
+            latest = try #require(try writer.updatedRecord(for: stamp, existing: latest))
+            #expect(latest["comment"] as? String == "公園")
+            try reader.storePhoto(from: latest, for: id, revision: revision)
+            #expect(try receiver.data(entryID: id, revision: revision) == jpeg)
+        }
+        stamp.imageRevision = nil
+        stamp.comment = nil
+        let cleared = try #require(try writer.updatedRecord(for: stamp, existing: latest))
+        #expect(cleared["photo"] == nil)
+        #expect(cleared["imageRevision"] == nil)
+        #expect(cleared["comment"] == nil)
+    }
+
     @Test func stampPresetsHaveUniqueIDsAndBundledArtwork() throws {
         let presetIDs = StampPreset.all.map(\.id)
 
@@ -61,6 +144,27 @@ struct GohobiStickersTests {
         store.restoreGoals([(offset: 1, goal: deletedGoal)])
         #expect(store.goals.map(\.interval) == [2, 5, 4])
         #expect(store.goalPlacements.map(\.targetCount) == [2, 7, 11])
+    }
+
+    @Test func readOnlyParticipantCannotChangeStoredRoad() throws {
+        let url = temporaryURL()
+        let entry = StampEntry(presetID: "frog_green", comment: "test")
+        var book = StampBookData(entries: [entry], goals: [], appearance: .system, modifiedAt: .now)
+        let road = book.selectedRoad
+        book.roads[0].sharing = RoadSharingState(zoneName: "Road-test", ownerName: "owner", url: url,
+                                                 baseline: SharedRoadContent(road), access: .readOnly)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(book).write(to: url)
+        let store = StampStore(fileURL: url)
+        let snapshot = store.selectedRoad
+        #expect(!store.canEditSelectedRoad)
+        #expect(store.addEntry(presetID: "frog_green", comment: "") == nil)
+        store.deleteEntry(id: entry.id)
+        store.updateEntry(id: entry.id, presetID: "shell", comment: "changed")
+        store.addGoal(interval: 2, rewardName: "test")
+        store.updateRoad(id: road.id, name: "changed")
+        #expect(store.selectedRoad == snapshot)
     }
 
     @Test func stampCRUDUpdatesTotalAndContent() throws {

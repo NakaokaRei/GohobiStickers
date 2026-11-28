@@ -3,6 +3,7 @@ import SwiftUI
 struct GoalSettingsView: View {
     @Environment(StampStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isAddingGoal = false
     @State private var editingGoal: Goal?
     @State private var deletedGoals: GoalDeletion?
@@ -37,7 +38,7 @@ struct GoalSettingsView: View {
                 guard let deletionID = deletedGoals?.id else { return }
                 try? await Task.sleep(for: .seconds(6))
                 guard !Task.isCancelled, deletedGoals?.id == deletionID else { return }
-                withAnimation { deletedGoals = nil }
+                withAnimation(reduceMotion ? nil : .default) { deletedGoals = nil }
             }
         }
     }
@@ -114,15 +115,17 @@ struct GoalSettingsView: View {
         }
         guard !items.isEmpty else { return }
 
-        store.deleteGoals(at: offsets)
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+        withAnimation(reduceMotion ? nil : .default) {
+            store.deleteGoals(at: offsets)
             deletedGoals = GoalDeletion(items: items)
         }
     }
 
     private func undoDeletion(_ deletion: GoalDeletion) {
-        store.restoreGoals(deletion.items.map { (offset: $0.offset, goal: $0.goal) })
-        withAnimation { deletedGoals = nil }
+        withAnimation(reduceMotion ? nil : .default) {
+            store.restoreGoals(deletion.items.map { (offset: $0.offset, goal: $0.goal) })
+            deletedGoals = nil
+        }
     }
 }
 

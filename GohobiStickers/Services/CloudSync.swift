@@ -35,7 +35,7 @@ enum CloudSyncError: LocalizedError {
 
 @MainActor
 final class CloudKitSyncService: CloudSyncing {
-    private static let containerIdentifier = "iCloud.com.nakaokarei.GohobiStickers.7ZJJ7KR6WA"
+    static let containerIdentifier = "iCloud.com.nakaokarei.GohobiStickers.7ZJJ7KR6WA"
     private static let recordType = "StampBook"
     private static let recordName = "primary-stamp-book"
     private static let payloadKey = "payload"
@@ -218,13 +218,11 @@ final class CloudKitSyncService: CloudSyncing {
         currentData: StampBookData,
         database: CKDatabase
     ) async {
-        let previousReferences = Dictionary(
-            uniqueKeysWithValues: Self.imageReferences(in: previousData).map { ($0.entryID, $0) }
-        )
-        let currentEntryIDs = Set(Self.imageReferences(in: currentData).map(\.entryID))
-        for reference in previousReferences.values where !currentEntryIDs.contains(reference.entryID) {
+        let previousIDs = Set(Self.imageReferences(in: previousData).map(Self.imageRecordID))
+        let currentIDs = Set(Self.imageReferences(in: currentData).map(Self.imageRecordID))
+        for id in previousIDs.subtracting(currentIDs) {
             do {
-                _ = try await database.deleteRecord(withID: Self.imageRecordID(for: reference))
+                _ = try await database.deleteRecord(withID: id)
             } catch {
                 guard Self.cloudErrorCode(for: error) == .unknownItem else { continue }
             }
@@ -234,17 +232,23 @@ final class CloudKitSyncService: CloudSyncing {
     private struct ImageReference: Hashable {
         let entryID: UUID
         let revision: UUID
+        let hasMultipleRevisions: Bool
     }
 
     private static func imageReferences(in data: StampBookData) -> [ImageReference] {
-        data.roads.flatMap(\.entries).compactMap { entry in
-            entry.imageRevision.map { ImageReference(entryID: entry.id, revision: $0) }
+        // Leaving and rejoining can keep a local copy alongside a shared stamp with the same ID.
+        var revisions: [UUID: Set<UUID>] = [:]
+        for entry in data.roads.flatMap(\.entries) {
+            if let revision = entry.imageRevision { revisions[entry.id, default: []].insert(revision) }
+        }
+        return revisions.flatMap { id, values in
+            values.map { ImageReference(entryID: id, revision: $0, hasMultipleRevisions: values.count > 1) }
         }
     }
 
     private static func imageRecordID(for reference: ImageReference) -> CKRecord.ID {
-        CKRecord.ID(
-            recordName: "stamp-image-\(reference.entryID.uuidString.lowercased())"
-        )
+        let base = "stamp-image-" + reference.entryID.uuidString.lowercased()
+        let name = reference.hasMultipleRevisions ? base + "-" + reference.revision.uuidString.lowercased() : base
+        return CKRecord.ID(recordName: name)
     }
 }

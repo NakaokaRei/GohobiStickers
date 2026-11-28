@@ -4,6 +4,7 @@ struct ContentView: View {
     @Environment(StampStore.self) private var store
     @State private var isAddingStamp = false
     @State private var isAddingRoad = false
+    @State private var roadToShare: RewardRoad?
     @State private var isShowingRoadSettings = false
     @State private var isShowingGoals = false
     @State private var isShowingAppearance = false
@@ -47,14 +48,14 @@ struct ContentView: View {
                                 RouteNode(
                                     position: position,
                                     entry: entry,
-                                    isNext: position == currentPosition,
+                                    isNext: position == currentPosition && store.canEditSelectedRoad,
                                     offset: offset,
                                     shouldHidePlacement: entry?.id == pendingStampAnimationID,
                                     shouldAnimatePlacement: entry?.id == animatingStampID
                                 ) {
                                     if let entry {
                                         editingEntry = entry
-                                    } else if position == currentPosition {
+                                    } else if position == currentPosition && store.canEditSelectedRoad {
                                         isAddingStamp = true
                                     }
                                 }
@@ -149,7 +150,7 @@ struct ContentView: View {
                 ToolbarItem(placement: .principal) {
                     roadPicker
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
                         isShowingGoals = true
                     } label: {
@@ -157,7 +158,16 @@ struct ContentView: View {
                             .fontWeight(.bold)
                     }
                     .accessibilityLabel(L10n.string("goal.settings.accessibility"))
+                    .disabled(!store.canEditSelectedRoad)
                     .accessibilityIdentifier("goal-settings-button")
+
+                    Button {
+                        roadToShare = store.selectedRoad
+                    } label: {
+                        Label(L10n.string("road.share.title"), systemImage: "square.and.arrow.up")
+                    }
+                    .labelStyle(.iconOnly)
+                    .accessibilityIdentifier("road-share-button")
                 }
             }
             .sheet(isPresented: $isAddingStamp, onDismiss: animatePendingStamp) {
@@ -167,6 +177,10 @@ struct ContentView: View {
             }
             .sheet(isPresented: $isAddingRoad) {
                 RoadEditorView()
+            }
+            .sheet(item: $roadToShare) { road in
+                RoadShareSheet(road: road)
+                    .presentationSizing(.page)
             }
             .sheet(isPresented: $isShowingRoadSettings) {
                 RoadSettingsView()
@@ -189,6 +203,9 @@ struct ContentView: View {
                 visibleGoalIDs.removeAll()
                 pendingStampAnimationID = nil
                 animatingStampID = nil
+                isAddingStamp = false
+                roadToShare = nil
+                isShowingGoals = false
                 editingEntry = nil
                 shareCardData = nil
                 isCurrentPositionVisible = true
@@ -333,6 +350,7 @@ struct ContentView: View {
                 isShowingGoals = true
             }
             .buttonStyle(.bordered)
+            .disabled(!store.canEditSelectedRoad)
             .fontWeight(.bold)
         }
         .padding(22)
@@ -421,9 +439,11 @@ struct ContentView: View {
     }
 
     private func presentNewStampEditor() {
+        guard store.canEditSelectedRoad else { return }
         store.clearCelebration()
         isAddingStamp = false
         isAddingRoad = false
+        roadToShare = nil
         isShowingRoadSettings = false
         isShowingGoals = false
         isShowingAppearance = false

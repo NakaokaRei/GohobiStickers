@@ -1,3 +1,4 @@
+import Photos
 import SwiftUI
 
 /// Displays the whole attachment without cropping it to the preview container.
@@ -58,6 +59,9 @@ struct AttachedPhotoThumbnail: View {
 
 struct AttachedPhotoViewer: View {
     @Environment(\.dismiss) private var dismiss
+    @State private var isSaving = false
+    @State private var didSave = false
+    @State private var saveError: String?
 
     let image: UIImage
 
@@ -88,8 +92,37 @@ struct AttachedPhotoViewer: View {
                     .accessibilityIdentifier("stamp-image-viewer-close-button")
                 }
                 Spacer()
+                Button {
+                    isSaving = true
+                    Task {
+                        defer { isSaving = false }
+                        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+                        guard status == .authorized || status == .limited else {
+                            saveError = L10n.string("stamp.photos.denied")
+                            return
+                        }
+                        do {
+                            try await PHPhotoLibrary.shared().performChanges {
+                                PHAssetChangeRequest.creationRequestForAsset(from: image)
+                            }
+                            didSave = true
+                        } catch { saveError = error.localizedDescription }
+                    }
+                } label: {
+                    Label(L10n.string(didSave ? "stamp.photos.saved" : "stamp.photos.save"),
+                          systemImage: didSave ? "checkmark" : "square.and.arrow.down")
+                        .foregroundStyle(.white).padding(12)
+                        .background(.black.opacity(0.7), in: Capsule())
+                }
+                .disabled(didSave || isSaving)
+                .accessibilityIdentifier(didSave ? "stamp-image-saved-to-photos" : "stamp-image-save-to-photos")
             }
             .padding()
         }
+        .alert(L10n.string("stamp.image.error.title"), isPresented: Binding(
+            get: { saveError != nil }, set: { if !$0 { saveError = nil } }
+        )) {
+            Button(L10n.string("common.close")) { saveError = nil }
+        } message: { Text(saveError ?? "") }
     }
 }
